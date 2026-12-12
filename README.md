@@ -7,8 +7,8 @@ Fan RPM is a tiny, read-only macOS menu bar app that shows the actual speed of y
 ## Highlights
 
 - Displays live fan speed in the menu bar and refreshes every 2 seconds.
-- Formats one fan as `2,500 RPM` and multiple fans as `2,500 · 2,570 RPM`.
-- Clearly distinguishes `0 RPM` (the system stopped the fan normally) from `— RPM` (read failure).
+- Keeps the menu bar compact: one fan appears as `2500`; two fans are stacked vertically in the same status item. The menu and tooltip retain localized values and the `RPM` unit.
+- Clearly distinguishes `0` (the fan reports stopped, which may be normal at low load) from `—` (the speed is unavailable). The menu and tooltip include the `RPM` unit.
 - Uses the native macOS menu, SF Symbols, localized number formatting, and VoiceOver labels.
 - Supports English and Simplified Chinese, following the macOS language preference.
 - Can optionally open at login through Apple's `SMAppService` API.
@@ -31,7 +31,17 @@ chmod +x build.sh
 ./build.sh
 ```
 
-The app is created at `build/Fan RPM.app`. If Gatekeeper blocks the first launch of this locally signed build, Control-click the app in Finder and choose **Open**.
+The app is created at `build/Fan RPM.app` and uses an ad-hoc signature by default. If Gatekeeper blocks its first launch, Control-click the app in Finder and choose **Open**.
+
+For reliable **Open at Login** registration, sign the app with a stable development or distribution identity and install it in `/Applications` before enabling the option:
+
+```sh
+CODE_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh
+ditto "build/Fan RPM.app" "/Applications/Fan RPM.app"
+open "/Applications/Fan RPM.app"
+```
+
+Ad-hoc builds launched directly from `build/` may not be discoverable by the Service Management framework.
 
 Run a one-shot, read-only sensor check:
 

@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <CoreText/CoreText.h>
 #import <IOKit/IOKitLib.h>
 #import <ServiceManagement/ServiceManagement.h>
 
@@ -49,6 +50,20 @@ typedef struct {
 static const UInt32 kSMCSelector = 2;
 static const UInt8 kSMCReadBytes = 5;
 static const UInt8 kSMCReadKeyInfo = 9;
+static NSString *const SMCErrorDomain = @"FanRPMMenu.SMC";
+
+typedef NS_ENUM(NSInteger, SMCReaderErrorCode) {
+    SMCReaderErrorServiceNotFound = 1,
+    SMCReaderErrorOpenFailed,
+    SMCReaderErrorCallFailed,
+    SMCReaderErrorCommandFailed,
+    SMCReaderErrorInvalidKey,
+    SMCReaderErrorUnexpectedDataLength,
+    SMCReaderErrorFanCountDecodeFailed,
+    SMCReaderErrorNoFanDetected,
+    SMCReaderErrorUnexpectedFanCount,
+    SMCReaderErrorFanSpeedDecodeFailed,
+};
 
 static UInt32 FourCC(NSString *key) {
     NSData *data = [key dataUsingEncoding:NSASCIIStringEncoding];
@@ -77,7 +92,7 @@ static NSString *FourCCString(UInt32 value) {
 @implementation SMCReader
 
 - (NSError *)errorWithMessage:(NSString *)message code:(NSInteger)code {
-    return [NSError errorWithDomain:@"FanRPMMenu.SMC"
+    return [NSError errorWithDomain:SMCErrorDomain
                                code:code
                            userInfo:@{NSLocalizedDescriptionKey: message}];
 }
@@ -86,7 +101,8 @@ static NSString *FourCCString(UInt32 value) {
     io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault,
                                                         IOServiceMatching("AppleSMC"));
     if (service == IO_OBJECT_NULL) {
-        if (error) *error = [self errorWithMessage:L(@"AppleSMC service not found") code:1];
+        if (error) *error = [self errorWithMessage:L(@"AppleSMC service not found")
+                                           code:SMCReaderErrorServiceNotFound];
         return NO;
     }
 
@@ -95,7 +111,7 @@ static NSString *FourCCString(UInt32 value) {
     if (kr != KERN_SUCCESS) {
         if (error) {
             *error = [self errorWithMessage:[NSString stringWithFormat:L(@"Unable to open AppleSMC (0x%x)"), kr]
-                                       code:kr];
+                                       code:SMCReaderErrorOpenFailed];
         }
         return NO;
     }
@@ -114,14 +130,14 @@ static NSString *FourCCString(UInt32 value) {
     if (kr != KERN_SUCCESS) {
         if (error) {
             *error = [self errorWithMessage:[NSString stringWithFormat:L(@"SMC read failed (0x%x)"), kr]
-                                       code:kr];
+                                       code:SMCReaderErrorCallFailed];
         }
         return NO;
     }
     if (output->result != 0) {
         if (error) {
             *error = [self errorWithMessage:[NSString stringWithFormat:L(@"SMC returned error 0x%02x"), output->result]
-                                       code:output->result];
+                                       code:SMCReaderErrorCommandFailed];
         }
         return NO;
     }
@@ -131,7 +147,8 @@ static NSString *FourCCString(UInt32 value) {
 - (BOOL)readKey:(NSString *)key value:(SMCValue *)value error:(NSError **)error {
     UInt32 keyCode = FourCC(key);
     if (keyCode == 0) {
-        if (error) *error = [self errorWithMessage:L(@"Invalid SMC key") code:2];
+        if (error) *error = [self errorWithMessage:L(@"Invalid SMC key")
+                                           code:SMCReaderErrorInvalidKey];
         return NO;
     }
 
@@ -141,7 +158,8 @@ static NSString *FourCCString(UInt32 value) {
     input.data8 = kSMCReadKeyInfo;
     if (![self call:&input output:&output error:error]) return NO;
     if (output.keyInfo.dataSize > 32) {
-        if (error) *error = [self errorWithMessage:L(@"Unexpected SMC data length") code:3];
+        if (error) *error = [self errorWithMessage:L(@"Unexpected SMC data length")
+                                           code:SMCReaderErrorUnexpectedDataLength];
         return NO;
     }
 
@@ -189,9 +207,20 @@ static NSString *FourCCString(UInt32 value) {
     SMCValue fanCountValue = {0};
     if (![self readKey:@"FNum" value:&fanCountValue error:error]) return nil;
     NSNumber *fanCountNumber = [self numberFromValue:fanCountValue];
+    if (!fanCountNumber) {
+        if (error) *error = [self errorWithMessage:L(@"Unable to decode fan count")
+                                           code:SMCReaderErrorFanCountDecodeFailed];
+        return nil;
+    }
     NSUInteger fanCount = fanCountNumber.unsignedIntegerValue;
-    if (fanCount == 0 || fanCount > 8) {
-        if (error) *error = [self errorWithMessage:L(@"No fan detected") code:4];
+    if (fanCount == 0) {
+        if (error) *error = [self errorWithMessage:L(@"No fan detected")
+                                           code:SMCReaderErrorNoFanDetected];
+        return nil;
+    }
+    if (fanCount > 8) {
+        if (error) *error = [self errorWithMessage:L(@"Unexpected fan count")
+                                           code:SMCReaderErrorUnexpectedFanCount];
         return nil;
     }
 
@@ -206,7 +235,8 @@ static NSString *FourCCString(UInt32 value) {
         }
         NSNumber *speed = [self numberFromValue:value];
         if (!speed) {
-            if (error) *error = [self errorWithMessage:L(@"Unable to decode fan speed") code:5];
+            if (error) *error = [self errorWithMessage:L(@"Unable to decode fan speed")
+                                               code:SMCReaderErrorFanSpeedDecodeFailed];
             return nil;
         }
         [speeds addObject:speed];
@@ -222,11 +252,10 @@ static NSString *FourCCString(UInt32 value) {
 
 @interface AppDelegate : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(nonatomic, strong) NSStatusItem *statusItem;
-@property(nonatomic, strong) NSMenuItem *headerItem;
 @property(nonatomic, strong) NSMutableArray<NSMenuItem *> *fanItems;
 @property(nonatomic, strong) NSMenuItem *stateItem;
-@property(nonatomic, strong) NSMenuItem *updatedItem;
 @property(nonatomic, strong) NSMenuItem *refreshItem;
+@property(nonatomic, strong) NSMenuItem *refreshSeparator;
 @property(nonatomic, strong) NSMenuItem *loginItem;
 @property(nonatomic, strong) NSMenuItem *approvalItem;
 @property(nonatomic, strong) NSTimer *timer;
@@ -246,6 +275,59 @@ static NSString *FourCCString(UInt32 value) {
     return item;
 }
 
+- (NSFont *)standardStatusFont {
+    NSFont *base = [NSFont menuBarFontOfSize:11.0];
+    NSDictionary *numberFeature = @{
+        NSFontFeatureTypeIdentifierKey: @(kNumberSpacingType),
+        NSFontFeatureSelectorIdentifierKey: @(kMonospacedNumbersSelector)
+    };
+    NSFontDescriptor *descriptor = [base.fontDescriptor fontDescriptorByAddingAttributes:@{
+        NSFontFeatureSettingsAttribute: @[numberFeature]
+    }];
+    return [NSFont fontWithDescriptor:descriptor size:base.pointSize] ?: base;
+}
+
+- (NSString *)fixedWidthStatusText:(NSString *)text {
+    NSMutableString *padded = [text mutableCopy];
+    while (padded.length < 4) [padded insertString:@"\u2007" atIndex:0];
+    return padded;
+}
+
+- (void)setSingleLineStatusTitle:(NSString *)title {
+    self.statusItem.length = 48.0;
+    self.statusItem.button.font = [self standardStatusFont];
+    self.statusItem.button.title = [self fixedWidthStatusText:title];
+}
+
+- (void)setStatusTitleForCompactParts:(NSArray<NSString *> *)parts {
+    if (parts.count == 1) {
+        [self setSingleLineStatusTitle:parts.firstObject];
+        return;
+    }
+
+    if (parts.count > 2) {
+        NSInteger fastest = 0;
+        for (NSString *part in parts) fastest = MAX(fastest, part.integerValue);
+        [self setSingleLineStatusTitle:[NSString stringWithFormat:@"%ld", (long)fastest]];
+        return;
+    }
+
+    self.statusItem.length = 54.0;
+    NSFont *stackedFont = [NSFont monospacedDigitSystemFontOfSize:8.5
+                                                           weight:NSFontWeightRegular];
+    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+    style.alignment = NSTextAlignmentRight;
+    style.minimumLineHeight = stackedFont.pointSize;
+    style.maximumLineHeight = stackedFont.pointSize;
+    self.statusItem.button.attributedTitle = [[NSAttributedString alloc]
+        initWithString:[parts componentsJoinedByString:@"\n"]
+            attributes:@{
+                NSFontAttributeName: stackedFont,
+                NSParagraphStyleAttributeName: style,
+                NSForegroundColorAttributeName: NSColor.labelColor
+            }];
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     self.sensorQueue = dispatch_queue_create("local.lzh.fanrpm-menu.sensor", DISPATCH_QUEUE_SERIAL);
     self.numberFormatter = [NSNumberFormatter new];
@@ -255,21 +337,19 @@ static NSString *FourCCString(UInt32 value) {
     self.timeFormatter.timeStyle = NSDateFormatterMediumStyle;
     self.timeFormatter.dateStyle = NSDateFormatterNoStyle;
 
-    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:48.0];
     NSStatusBarButton *button = self.statusItem.button;
-    button.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular];
-    button.imagePosition = NSImageLeft;
+    button.font = [self standardStatusFont];
+    button.imagePosition = NSImageRight;
     [button setAccessibilityLabel:L(@"Fan speed")];
     [button setAccessibilityHelp:L(@"Read-only monitoring. Click to open the menu.")];
     [self setStatusIconNamed:@"fan" description:L(@"Fan")];
-    button.title = @"…";
+    [self setSingleLineStatusTitle:@"…"];
     button.toolTip = L(@"Reading fan speed…");
 
     NSMenu *menu = [NSMenu new];
     menu.delegate = self;
-    self.headerItem = [self informationalItem:L(@"Fan status")];
-    [menu addItem:self.headerItem];
-
+    menu.autoenablesItems = NO;
     self.fanItems = [NSMutableArray arrayWithCapacity:8];
     for (NSUInteger index = 0; index < 8; index++) {
         NSMenuItem *item = [self informationalItem:[NSString stringWithFormat:L(@"Fan %lu: Reading…"),
@@ -278,10 +358,8 @@ static NSString *FourCCString(UInt32 value) {
         [self.fanItems addObject:item];
         [menu addItem:item];
     }
-    self.stateItem = [self informationalItem:L(@"System controlled · This app never adjusts fans")];
-    self.updatedItem = [self informationalItem:L(@"Reading…")];
+    self.stateItem = [self informationalItem:L(@"Monitoring only · Controlled by macOS")];
     [menu addItem:self.stateItem];
-    [menu addItem:self.updatedItem];
     [menu addItem:[NSMenuItem separatorItem]];
 
     self.refreshItem = [[NSMenuItem alloc] initWithTitle:L(@"Refresh Now")
@@ -289,9 +367,13 @@ static NSString *FourCCString(UInt32 value) {
                                              keyEquivalent:@"r"];
     self.refreshItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     self.refreshItem.target = self;
+    self.refreshItem.hidden = YES;
     [menu addItem:self.refreshItem];
+    self.refreshSeparator = [NSMenuItem separatorItem];
+    self.refreshSeparator.hidden = YES;
+    [menu addItem:self.refreshSeparator];
 
-    self.loginItem = [[NSMenuItem alloc] initWithTitle:L(@"Open Fan RPM at Login")
+    self.loginItem = [[NSMenuItem alloc] initWithTitle:L(@"Open at Login")
                                                   action:@selector(toggleLaunchAtLogin:)
                                            keyEquivalent:@""];
     self.loginItem.target = self;
@@ -305,7 +387,7 @@ static NSString *FourCCString(UInt32 value) {
     [menu addItem:self.approvalItem];
     [menu addItem:[NSMenuItem separatorItem]];
 
-    NSMenuItem *aboutItem = [[NSMenuItem alloc] initWithTitle:L(@"About Fan RPM…")
+    NSMenuItem *aboutItem = [[NSMenuItem alloc] initWithTitle:L(@"About Fan RPM")
                                                         action:@selector(showAbout:)
                                                  keyEquivalent:@""];
     aboutItem.target = self;
@@ -339,10 +421,20 @@ static NSString *FourCCString(UInt32 value) {
     return [self.numberFormatter stringFromNumber:@(MAX(0.0, speed.doubleValue))] ?: @"0";
 }
 
+- (NSString *)spokenDescriptionForSpeeds:(NSArray<NSNumber *> *)speeds {
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:speeds.count];
+    for (NSUInteger index = 0; index < speeds.count; index++) {
+        [parts addObject:[NSString stringWithFormat:L(@"Fan %lu, %@ revolutions per minute"),
+                          (unsigned long)index + 1, [self formattedRPM:speeds[index]]]];
+    }
+    return [parts componentsJoinedByString:L(@"Spoken fan separator")];
+}
+
 - (void)refresh:(id)sender {
     if (self.refreshInFlight) return;
     self.refreshInFlight = YES;
-    self.refreshItem.title = L(@"Refreshing…");
+    self.refreshItem.enabled = NO;
+    BOOL announceResult = [sender isKindOfClass:NSMenuItem.class];
 
     dispatch_async(self.sensorQueue, ^{
         NSError *error = nil;
@@ -356,38 +448,57 @@ static NSString *FourCCString(UInt32 value) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self.refreshInFlight = NO;
             [self updateDisplayWithSpeeds:speeds error:error];
+            if (announceResult) {
+                NSString *announcement = speeds
+                    ? [NSString stringWithFormat:L(@"Fan speed updated: %@"),
+                                                 [self spokenDescriptionForSpeeds:speeds]]
+                    : L(@"Unable to read fan speed");
+                NSAccessibilityPostNotificationWithUserInfo(
+                    self.statusItem.button,
+                    NSAccessibilityAnnouncementRequestedNotification,
+                    @{NSAccessibilityAnnouncementKey: announcement,
+                      NSAccessibilityPriorityKey: @(NSAccessibilityPriorityMedium)});
+            }
         });
     });
 }
 
 - (void)updateDisplayWithSpeeds:(NSArray<NSNumber *> *)speeds error:(NSError *)error {
     if (!speeds) {
-        [self setStatusIconNamed:@"exclamationmark.triangle" description:L(@"Read failed")];
-        self.statusItem.button.title = @"— RPM";
-        self.statusItem.button.toolTip = L(@"Unable to read fan speed");
-        [self.statusItem.button setAccessibilityValue:L(@"Unable to read fan speed")];
-        self.fanItems.firstObject.title = L(@"Unable to read fan speed");
+        BOOL noFan = [error.domain isEqualToString:SMCErrorDomain] &&
+                     error.code == SMCReaderErrorNoFanDetected;
+        [self setStatusIconNamed:noFan ? @"fan" : @"exclamationmark.triangle"
+                     description:noFan ? L(@"Fan") : L(@"Read failed")];
+        [self setSingleLineStatusTitle:@"—"];
+        NSString *unavailable = noFan ? L(@"No supported fan detected") : L(@"Fan speed unavailable");
+        self.statusItem.button.toolTip = noFan ? unavailable : (error.localizedDescription ?: unavailable);
+        [self.statusItem.button setAccessibilityValue:unavailable];
+        self.fanItems.firstObject.title = unavailable;
         self.fanItems.firstObject.hidden = NO;
         for (NSUInteger index = 1; index < self.fanItems.count; index++) self.fanItems[index].hidden = YES;
-        self.stateItem.title = error.localizedDescription ?: L(@"Read failed. Try again.");
-        self.updatedItem.title = self.lastSuccess
-            ? [NSString stringWithFormat:L(@"Last successful read: %@"), [self.timeFormatter stringFromDate:self.lastSuccess]]
-            : L(@"No successful read yet");
+        self.stateItem.title = noFan
+            ? L(@"This Mac may use a fanless design")
+            : (self.lastSuccess
+                ? [NSString stringWithFormat:L(@"Last successful read: %@"), [self.timeFormatter stringFromDate:self.lastSuccess]]
+                : L(@"No successful read yet"));
         self.refreshItem.title = L(@"Try Again");
+        self.refreshItem.enabled = YES;
+        self.refreshItem.hidden = noFan;
+        self.refreshSeparator.hidden = noFan;
         return;
     }
 
     [self setStatusIconNamed:@"fan" description:L(@"Fan")];
     NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:speeds.count];
-    NSMutableArray<NSString *> *spokenParts = [NSMutableArray arrayWithCapacity:speeds.count];
+    NSMutableArray<NSString *> *compactParts = [NSMutableArray arrayWithCapacity:speeds.count];
     BOOL allStopped = YES;
     for (NSUInteger index = 0; index < self.fanItems.count; index++) {
         NSMenuItem *item = self.fanItems[index];
         if (index < speeds.count) {
             NSString *rpm = [self formattedRPM:speeds[index]];
             [parts addObject:rpm];
-            [spokenParts addObject:[NSString stringWithFormat:L(@"Fan %lu, %@ revolutions per minute"),
-                                    (unsigned long)index + 1, rpm]];
+            NSString *compactRPM = [NSString stringWithFormat:@"%.0f", MAX(0.0, speeds[index].doubleValue)];
+            [compactParts addObject:[self fixedWidthStatusText:compactRPM]];
             item.title = speeds.count == 1
                 ? [NSString stringWithFormat:L(@"Fan: %@ RPM"), rpm]
                 : [NSString stringWithFormat:L(@"Fan %lu: %@ RPM"), (unsigned long)index + 1, rpm];
@@ -399,15 +510,17 @@ static NSString *FourCCString(UInt32 value) {
     }
 
     NSString *joined = [parts componentsJoinedByString:@" · "];
-    self.statusItem.button.title = [NSString stringWithFormat:@"%@ RPM", joined];
+    [self setStatusTitleForCompactParts:compactParts];
     self.statusItem.button.toolTip = [NSString stringWithFormat:L(@"Actual fan speed: %@ RPM (read-only)"), joined];
-    [self.statusItem.button setAccessibilityValue:[spokenParts componentsJoinedByString:@"；"]];
+    [self.statusItem.button setAccessibilityValue:[self spokenDescriptionForSpeeds:speeds]];
     self.stateItem.title = allStopped
         ? L(@"Fan stopped · This can be normal at low load")
-        : L(@"Running · System controlled · This app never adjusts fans");
+        : L(@"Monitoring only · Controlled by macOS");
     self.lastSuccess = [NSDate date];
-    self.updatedItem.title = [NSString stringWithFormat:L(@"Updated: %@"), [self.timeFormatter stringFromDate:self.lastSuccess]];
     self.refreshItem.title = L(@"Refresh Now");
+    self.refreshItem.enabled = YES;
+    self.refreshItem.hidden = YES;
+    self.refreshSeparator.hidden = YES;
 }
 
 - (void)menuWillOpen:(NSMenu *)menu {
@@ -418,14 +531,24 @@ static NSString *FourCCString(UInt32 value) {
     SMAppServiceStatus status = SMAppService.mainAppService.status;
     self.approvalItem.hidden = status != SMAppServiceStatusRequiresApproval;
     if (status == SMAppServiceStatusEnabled) {
+        self.loginItem.enabled = YES;
         self.loginItem.state = NSControlStateValueOn;
-        self.loginItem.title = L(@"Open Fan RPM at Login");
+        self.loginItem.title = L(@"Open at Login");
     } else if (status == SMAppServiceStatusRequiresApproval) {
+        self.loginItem.enabled = YES;
         self.loginItem.state = NSControlStateValueMixed;
-        self.loginItem.title = L(@"Open Fan RPM at Login (Approval Required)");
-    } else {
+        self.loginItem.title = L(@"Open at Login — Approval Required");
+    } else if (status == SMAppServiceStatusNotFound) {
+        // The framework can temporarily fail to resolve locally built or moved
+        // app bundles. Keep registration available so the user gets the real
+        // error from registerAndReturnError: instead of a disabled menu item.
+        self.loginItem.enabled = YES;
         self.loginItem.state = NSControlStateValueOff;
-        self.loginItem.title = L(@"Open Fan RPM at Login");
+        self.loginItem.title = L(@"Open at Login");
+    } else {
+        self.loginItem.enabled = YES;
+        self.loginItem.state = NSControlStateValueOff;
+        self.loginItem.title = L(@"Open at Login");
     }
 }
 
@@ -449,13 +572,13 @@ static NSString *FourCCString(UInt32 value) {
 }
 
 - (void)openLoginItemsSettings:(id)sender {
-    NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.LoginItems-Settings.extension"];
-    [[NSWorkspace sharedWorkspace] openURL:url];
+    [SMAppService openSystemSettingsLoginItems];
 }
 
 - (void)showAbout:(id)sender {
     NSAlert *alert = [NSAlert new];
-    alert.messageText = @"Fan RPM 1.1";
+    NSString *version = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"";
+    alert.messageText = [NSString stringWithFormat:@"Fan RPM %@", version];
     alert.informativeText = L(@"Displays actual fan speed in read-only mode and updates every 2 seconds.\nIt never controls the fan or changes the system thermal policy.");
     [alert addButtonWithTitle:L(@"OK")];
     [alert runModal];
